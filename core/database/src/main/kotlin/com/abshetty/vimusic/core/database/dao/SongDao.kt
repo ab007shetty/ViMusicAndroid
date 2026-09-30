@@ -38,6 +38,12 @@ interface SongDao {
     @Query("UPDATE song SET likedAt = :likedAt WHERE id = :id AND userId = :userId")
     suspend fun setLikedAt(id: String, userId: String, likedAt: Long?)
 
+    @Query(
+        "UPDATE song SET durationText = :durationText WHERE id = :id AND userId = :userId " +
+            "AND (durationText IS NULL OR durationText = '')"
+    )
+    suspend fun fillDuration(id: String, userId: String, durationText: String)
+
     @Query("UPDATE song SET cacheState = :state WHERE id = :id AND userId = :userId")
     suspend fun setCacheState(id: String, userId: String, state: CacheState)
 

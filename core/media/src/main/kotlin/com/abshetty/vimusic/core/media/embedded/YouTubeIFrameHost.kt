@@ -155,7 +155,7 @@ class YouTubeIFrameHost(context: Context) {
 
                 if (reloading) {
                     reloading = false
-                    lastRequest?.let { (id, startMs) -> play(id, startMs) }
+                    lastRequest?.let { (id, startMs) -> play(id, startMs, fresh = false) }
                 }
             }
         }
@@ -234,6 +234,14 @@ class YouTubeIFrameHost(context: Context) {
     }
 
     private fun recover(reason: String) {
+        // A player that is producing audio needs no rescue. The script-tag
+        // onerror can fire long after a retry has quietly succeeded.
+        if (_status.value.state == EmbeddedState.PLAYING) return
+
+        // One rescue at a time. Each reload's page can fail again instantly,
+        // and without this the attempts stack up and burn out in a second.
+        if (reloading) return
+
         when (val next = recoveryFor(attempt)) {
             is Recovery.GiveUp -> {
                 Log.w(TAG, "giving up after " + attempt + " reloads: " + reason)
@@ -244,13 +252,30 @@ class YouTubeIFrameHost(context: Context) {
             }
 
             is Recovery.Reload -> {
-                Log.w(TAG, "reloading player (" + next.attempt + "): " + reason)
+                Log.w(
+                    TAG,
+                    "reloading player in " + next.delayMs + "ms (" + next.attempt + "): " + reason,
+                )
                 attempt = next.attempt
                 reloading = true
                 pageLoaded = false
                 pending.clear()
+
+                // Come back to where the track actually is. Replaying
+                // lastRequest verbatim restarted from wherever the track was
+                // first asked for -- which is what threw the scrubber back to
+                // zero a couple of seconds into a song.
+                lastRequest?.let { (id, _) ->
+                    lastRequest = id to _status.value.positionMs
+                }
+
+                // Spaced out, because the failure this recovers from is
+                // usually a DNS lookup that drops for a moment. Three
+                // back-to-back retries all fail for the same reason and
+                // exhaust the budget before the network has a chance to come
+                // back.
                 webView.clearCache(false)
-                webView.loadUrl(PAGE_URL)
+                webView.postDelayed({ webView.loadUrl(PAGE_URL) }, next.delayMs)
             }
         }
     }
@@ -294,8 +319,11 @@ class YouTubeIFrameHost(context: Context) {
         if (pageLoaded) webView.post(run) else pending += run
     }
 
-    fun play(videoId: String, startMs: Long = 0) {
+    fun play(videoId: String, startMs: Long = 0) = play(videoId, startMs, fresh = true)
+
+    private fun play(videoId: String, startMs: Long, fresh: Boolean) {
         Log.i(TAG, "load " + videoId + " at " + startMs + "ms")
+        if (fresh) attempt = 0
         ensureWindow()
         lastRequest = videoId to startMs
         seekTargetMs = null
@@ -515,9 +543,14 @@ class YouTubeIFrameHost(context: Context) {
               var wantId = null;
               var wantPlay = true;
 
-              var apiWatchdog = setTimeout(function () {
-                if (!apiReady) $BRIDGE.onApiUnavailable();
-              }, 8000);
+              var apiWatchdog = null;
+              function armWatchdog() {
+                clearTimeout(apiWatchdog);
+                apiWatchdog = setTimeout(function () {
+                  if (!apiReady) $BRIDGE.onApiUnavailable();
+                }, 8000);
+              }
+              armWatchdog();
 
               function apiFailed() {
                 if (!apiReady) $BRIDGE.onApiUnavailable();
@@ -578,7 +611,7 @@ class YouTubeIFrameHost(context: Context) {
 
               function load(id, start) {
                 wantId = id;
-                if (!apiReady) { queued = {id: id, start: start}; return; }
+                if (!apiReady) { queued = {id: id, start: start}; armWatchdog(); return; }
                 if (!player) { create(id, start); return; }
                 player.loadVideoById({videoId: id, startSeconds: start});
               }
@@ -588,7 +621,7 @@ class YouTubeIFrameHost(context: Context) {
               function seek(s) { if (playerReady) player.seekTo(s, true); }
               function setVol(v) { if (playerReady) player.setVolume(v); }
 
-              setInterval(function () {
+setInterval(function () {
                 if (!playerReady || !player.getCurrentTime) return;
                 try {
                   var data = player.getVideoData ? player.getVideoData() : null;

@@ -119,13 +119,6 @@ fun FullPlayer(
     val haptics = rememberHaptics()
     val seed = ChromaState.rememberSeedFor(state.artworkUri) ?: ChromaScheme.DEFAULT_SEED
 
-    LaunchedEffect(state.isPlaying) {
-        while (state.isPlaying) {
-            delay(500)
-            viewModel.refreshPosition()
-        }
-    }
-
     val video by viewModel.video.collectAsStateWithLifecycle()
     val embedded by viewModel.embeddedStatus.collectAsStateWithLifecycle()
     val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()

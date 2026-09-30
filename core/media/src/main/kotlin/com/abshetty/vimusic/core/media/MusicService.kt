@@ -166,9 +166,14 @@ class MusicService : MediaLibraryService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (!exoPlayer.playWhenReady || exoPlayer.mediaItemCount == 0) {
-            stopSelf()
-        }
+        // Dismissing the app from recents ends playback. Media3's default is
+        // to carry on, which suits an app the user merely backgrounded -- but
+        // swiping it away is a deliberate "I am done", and leaving audio
+        // running from a dismissed app means the only way to stop it is to
+        // find the notification and hit pause.
+        exoPlayer.pause()
+        exoPlayer.stop()
+        stopSelf()
     }
 
     private fun broadcastPlaybackState() {

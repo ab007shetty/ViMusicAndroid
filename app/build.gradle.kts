@@ -15,8 +15,8 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
 
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.0.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -39,6 +39,16 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Signed with the release key on purpose. Same applicationId, so a
+            // debug build installs straight over a release one and keeps the
+            // session, the folder grant and the library -- which a re-signed
+            // install would wipe. No R8, so it builds in a minute or two
+            // instead of fifteen. Release-only faults (shrinking, obfuscation)
+            // still need a real release build before publishing.
+            signingConfig = signingConfigs.findByName("release")
+        }
+
         release {
             isMinifyEnabled = true
             isShrinkResources = true

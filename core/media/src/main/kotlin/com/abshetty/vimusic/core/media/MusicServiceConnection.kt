@@ -13,6 +13,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 
 data class PlaybackUiState(
     val mediaId: String? = null,
@@ -41,6 +49,31 @@ class MusicServiceConnection @Inject constructor(
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    /**
+     * Keeps the reported position moving while something is playing.
+     *
+     * Media3 only publishes an event when playback *changes*, so between
+     * events the position is whatever it was when the last one fired. The
+     * full player used to poll for itself, which is why its scrubber moved
+     * and the mini player's sat still -- two views of one track disagreeing.
+     * Polling here, once, means every screen reads the same clock.
+     */
+    init {
+        scope.launch {
+            state
+                .map { it.isPlaying }
+                .distinctUntilChanged()
+                .collectLatest { playing ->
+                    while (playing) {
+                        delay(POSITION_TICK_MS)
+                        refreshPosition()
+                    }
+                }
+        }
+    }
 
     fun connect() {
         if (_controller.value != null) return
@@ -128,3 +161,6 @@ class MusicServiceConnection @Inject constructor(
         }.getOrNull()
     }
 }
+
+/** Twice a second: smooth enough to read, cheap enough to ignore. */
+private const val POSITION_TICK_MS = 500L

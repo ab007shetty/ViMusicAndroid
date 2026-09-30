@@ -75,6 +75,7 @@ import com.abshetty.vimusic.core.designsystem.rememberHaptics
 import com.abshetty.vimusic.core.designsystem.component.SongActionsSheet
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.heightIn
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -271,8 +272,19 @@ fun SearchScreen(
 
             state.items.isEmpty() &&
                 (state.query.isBlank() || state.suggestions.isNotEmpty()) -> {
-                LazyColumn(Modifier.fillMaxSize()) {
-                    if (state.query.isBlank()) {
+                // History is capped at five rows and scrolls to reach the
+                // rest, so a long history never pushes the results off screen.
+                // Suggestions take the full height -- they are the answer to
+                // what was typed, not a side panel.
+                val showingHistory = state.query.isBlank()
+                LazyColumn(
+                    if (showingHistory) {
+                        Modifier.fillMaxWidth().heightIn(max = HISTORY_ROW * HISTORY_ROWS)
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+                ) {
+                    if (showingHistory) {
                         items(state.history, key = { "history:" + it }) { entry ->
                             QueryRow(
                                 query = entry,
@@ -423,3 +435,7 @@ private fun QueryRow(
         }
     }
 }
+
+private val HISTORY_ROW = 44.dp
+
+private const val HISTORY_ROWS = 5

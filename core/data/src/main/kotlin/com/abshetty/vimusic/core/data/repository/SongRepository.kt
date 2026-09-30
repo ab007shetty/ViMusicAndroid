@@ -56,6 +56,14 @@ class SongRepository @Inject constructor(
             dao.upsert(SongEntity.from(song.copy(userId = userId, likedAt = likedAt)))
         } else {
             dao.setLikedAt(song.id, userId, likedAt)
+
+            // A song first heard from search is saved by the play tracker
+            // before anything knows how long it is -- the search result does
+            // not say. Favouriting is the next time we hold a full record of
+            // it, so the gap gets filled rather than left empty forever.
+            song.durationText?.takeIf { it.isNotBlank() }?.let {
+                dao.fillDuration(song.id, userId, it)
+            }
         }
 
         outbox.enqueue(userId, OutboxOp.SET_LIKED, buildJsonObject {

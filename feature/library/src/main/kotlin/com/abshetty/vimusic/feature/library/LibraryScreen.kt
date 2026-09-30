@@ -98,6 +98,7 @@ fun LibraryScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val (colorPalette, typography) = LocalAppearance.current
+    val keyboard = LocalSoftwareKeyboardController.current
 
     var showCreate by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Playlist?>(null) }
@@ -297,7 +298,7 @@ fun LibraryScreen(
                             playlists = state.playlists,
                             isGuest = state.isGuest,
                             gridState = gridState,
-                            onOpen = viewModel::selectPlaylist,
+                            onOpen = { keyboard?.hide(); viewModel.selectPlaylist(it) },
 
                             onLongPress = { if (!state.isGuest) playlistMenu = it },
                         )
@@ -309,7 +310,11 @@ fun LibraryScreen(
                             songs = state.songs,
                             emptyText = emptyTextFor(state),
                             listState = listState,
-                            onPlay = { viewModel.play(it); onOpenPlayer() },
+                            onPlay = {
+                                keyboard?.hide()
+                                viewModel.play(it)
+                                onOpenPlayer()
+                            },
                             onLongPress = { songMenu = it },
                         )
                     }

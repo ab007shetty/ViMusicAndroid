@@ -152,9 +152,33 @@ class PlayerViewModel @Inject constructor(
     fun clearError() = connection.clearError()
 
     fun toggleFavouriteCurrent() {
-        val mediaId = state.value.mediaId ?: return
+        val now = state.value
+        val mediaId = now.mediaId ?: return
         viewModelScope.launch {
-            songs.find(mediaId)?.let { songs.toggleFavourite(it) }
+            val known = songs.find(mediaId) ?: com.abshetty.vimusic.core.model.Song(
+                id = mediaId,
+                userId = "",
+                title = now.title,
+                artistsText = now.artist.ifBlank { null },
+                thumbnailUrl = now.artworkUri,
+            )
+
+            // The library row for a song first heard from search carries no
+            // duration -- the search result never had one, and it is only
+            // known once the player reports it. Take it from what is playing
+            // so the saved song shows a length like every other.
+            val complete = if (known.durationText.isNullOrBlank() && now.durationMs > 0) {
+                known.copy(durationText = formatDuration(now.durationMs))
+            } else {
+                known
+            }
+
+            songs.toggleFavourite(complete)
         }
     }
+}
+
+private fun formatDuration(ms: Long): String {
+    val totalSeconds = ms / 1000
+    return (totalSeconds / 60).toString() + ":" + (totalSeconds % 60).toString().padStart(2, '0')
 }

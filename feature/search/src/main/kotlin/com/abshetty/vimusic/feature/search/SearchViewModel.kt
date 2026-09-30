@@ -41,7 +41,7 @@ class SearchViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            history.recent(limit = 5).collect { entries ->
+            history.recent(limit = HISTORY_LIMIT).collect { entries ->
                 _uiState.value = _uiState.value.copy(history = entries)
             }
         }
@@ -181,3 +181,6 @@ internal fun SearchItem.toSong() = Song(
     id = videoId, userId = "", title = title, artistsText = artistsText,
     durationText = durationText, thumbnailUrl = thumbnailUrl, channelId = channelId,
 )
+
+/** Far more than fits on screen; the list scrolls to reach the rest. */
+private const val HISTORY_LIMIT = 50
