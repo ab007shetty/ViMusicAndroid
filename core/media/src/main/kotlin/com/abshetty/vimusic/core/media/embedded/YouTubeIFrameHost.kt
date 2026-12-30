@@ -9,8 +9,11 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +46,19 @@ class YouTubeIFrameHost(context: Context) {
 
     @Volatile private var attempt = 0
     @Volatile private var reloading = false
+
+    /**
+     * Which load of the player page is current. Each reload bumps it and puts
+     * it in the page URL, so a page that was replaced cannot report itself
+     * finished and act as if it were the new one.
+     */
+    @Volatile private var generation = 0
+
+    /** A reload that has been scheduled but has not started yet. */
+    private var pendingReload: Runnable? = null
+
+    /** New YouTube players started for the current track after error 5. */
+    @Volatile private var rebuilds = 0
     @Volatile private var lastRequest: Pair<String, Long>? = null
 
     private val container: android.widget.FrameLayout =
@@ -73,8 +89,12 @@ class YouTubeIFrameHost(context: Context) {
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
 
-        settings.userAgentString = CHROME_UA
+        settings.userAgentString = chromeUserAgentFrom(
+            runCatching { WebSettings.getDefaultUserAgent(context) }.getOrDefault(""),
+            fallback = CHROME_UA,
+        )
         addJavascriptInterface(Bridge(), BRIDGE)
+        hideMediaIntegrityApi(this)
 
         webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(m: ConsoleMessage): Boolean {
@@ -146,7 +166,23 @@ class YouTubeIFrameHost(context: Context) {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 Log.i(TAG, "page finished: " + url)
-                if (url != null && android.net.Uri.parse(url).host != HOST) return
+                val uri = url?.let(android.net.Uri::parse)
+                if (uri != null && uri.host != HOST) return
+                if (uri?.getQueryParameter("g")?.toIntOrNull() != generation) {
+                    Log.i(TAG, "ignoring a player page that has been replaced")
+                    return
+                }
+
+                // The page made it after all -- slowly enough for the watchdog
+                // to give up on it, but before the reload it scheduled began.
+                // That reload used to go ahead anyway and wipe out the player
+                // this page had just created, and nothing started it again:
+                // the track sat at 0:00, buffering, for good.
+                pendingReload?.let {
+                    Log.i(TAG, "page loaded before its reload; keeping it")
+                    webView.removeCallbacks(it)
+                    pendingReload = null
+                }
 
                 pageLoaded = true
                 val queued = pending.toList()
@@ -213,21 +249,29 @@ class YouTubeIFrameHost(context: Context) {
 
         @JavascriptInterface
         fun onError(code: Int) {
-            val message = when (code) {
-                2 -> "YouTube rejected this video id"
-                5 -> "This video cannot be played in an embedded player"
-                100 -> "This video has been removed or made private"
-                101, 150 -> "The uploader does not allow this video to be embedded"
-                else -> "Playback failed (code " + code + ")"
+            when (val action = playerErrorAction(code, rebuilds)) {
+                PlayerErrorAction.Rebuild -> {
+                    rebuilds++
+                    Log.w(TAG, "iframe error " + code + "; starting a new player (" + rebuilds + ")")
+                    webView.post { rebuildPlayer() }
+                }
+
+                is PlayerErrorAction.Fail -> {
+                    Log.w(TAG, "iframe error " + code + ": " + action.message)
+                    _status.value = _status.value.copy(
+                        error = action.message,
+                        state = EmbeddedState.IDLE,
+                    )
+                }
             }
-            Log.w(TAG, "iframe error " + code + ": " + message)
-            _status.value = _status.value.copy(error = message, state = EmbeddedState.IDLE)
         }
     }
 
     fun load() {
-        webView.loadUrl(PAGE_URL)
+        webView.loadUrl(pageUrl())
     }
+
+    private fun pageUrl() = PAGE_URL + "?g=" + generation
 
     private fun ensureWindow() {
         if (!windowAttached) attachToOwnWindow(container.context)
@@ -274,8 +318,14 @@ class YouTubeIFrameHost(context: Context) {
                 // back-to-back retries all fail for the same reason and
                 // exhaust the budget before the network has a chance to come
                 // back.
-                webView.clearCache(false)
-                webView.postDelayed({ webView.loadUrl(PAGE_URL) }, next.delayMs)
+                val reload = Runnable {
+                    pendingReload = null
+                    generation++
+                    webView.clearCache(false)
+                    webView.loadUrl(pageUrl())
+                }
+                pendingReload = reload
+                webView.postDelayed(reload, next.delayMs)
             }
         }
     }
@@ -323,7 +373,10 @@ class YouTubeIFrameHost(context: Context) {
 
     private fun play(videoId: String, startMs: Long, fresh: Boolean) {
         Log.i(TAG, "load " + videoId + " at " + startMs + "ms")
-        if (fresh) attempt = 0
+        if (fresh) {
+            attempt = 0
+            rebuilds = 0
+        }
         ensureWindow()
         lastRequest = videoId to startMs
         seekTargetMs = null
@@ -337,6 +390,20 @@ class YouTubeIFrameHost(context: Context) {
             durationMs = 0,
         )
         call("load('" + videoId.escaped() + "', " + (startMs / 1000.0) + ");")
+    }
+
+    /**
+     * Swap YouTube's player for a new one at the point the track reached.
+     * The old player has given up on the track for good; loading the same id
+     * into it again does not restart the check that failed, a new one does.
+     */
+    private fun rebuildPlayer() {
+        val (id, _) = lastRequest ?: return
+        val atMs = _status.value.positionMs
+        lastRequest = id to atMs
+        seekTargetMs = null
+        _status.value = _status.value.copy(error = null, state = EmbeddedState.BUFFERING)
+        call("rebuild('" + id.escaped() + "', " + (atMs / 1000.0) + ");")
     }
 
     fun resume() {
@@ -514,6 +581,29 @@ class YouTubeIFrameHost(context: Context) {
 
     private fun String.escaped() = replace("\\", "\\\\").replace("'", "\\'")
 
+    /**
+     * Hide the WebView Media Integrity API from every page in this WebView.
+     *
+     * YouTube's player looks for
+     * window.android.webview.getExperimentalMediaIntegrityTokenProvider and,
+     * when it finds it, proves itself to the stream server through Google Play
+     * instead of running the check a browser runs. Google Play cannot vouch
+     * for an app that was not installed from the Play Store, so the server
+     * sent the first minute or so of a song and then refused the rest
+     * (errorCode ump.spsrejectfailure, then error 5) -- or refused it from
+     * the start. With the API out of sight the player takes the same route
+     * it takes in Chrome.
+     */
+    private fun hideMediaIntegrityApi(view: WebView) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            Log.w(TAG, "this WebView cannot run start-up scripts; integrity API stays visible")
+            return
+        }
+        runCatching {
+            WebViewCompat.addDocumentStartJavaScript(view, HIDE_INTEGRITY_API, setOf("*"))
+        }.onFailure { Log.w(TAG, "could not hide the integrity API: " + it.message) }
+    }
+
     private companion object {
         const val TAG = "ViMusicEmbedded"
         const val BRIDGE = "AndroidBridge"
@@ -527,8 +617,22 @@ class YouTubeIFrameHost(context: Context) {
 
         const val SEEK_GRACE_MS = 5_000L
 
+        /** Only used if the WebView's own user agent cannot be read. */
         const val CHROME_UA = "Mozilla/5.0 (Linux; Android 14; SM-A536E) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        /** Runs first in every frame, YouTube's included. See hideMediaIntegrityApi. */
+        val HIDE_INTEGRITY_API = """
+            (function () {
+              try {
+                var wv = window.android && window.android.webview;
+                if (wv) delete Object.getPrototypeOf(wv).getExperimentalMediaIntegrityTokenProvider;
+              } catch (e) {}
+              try {
+                Object.defineProperty(window, 'android', { value: undefined, configurable: true, writable: true });
+              } catch (e) {}
+            })();
+        """.trimIndent()
 
         val PAGE = """
             <!doctype html><html><head>
@@ -614,6 +718,19 @@ class YouTubeIFrameHost(context: Context) {
                 if (!apiReady) { queued = {id: id, start: start}; armWatchdog(); return; }
                 if (!player) { create(id, start); return; }
                 player.loadVideoById({videoId: id, startSeconds: start});
+              }
+              function rebuild(id, start) {
+                if (!apiReady) { load(id, start); return; }
+                try { if (player && player.destroy) player.destroy(); } catch (e) {}
+                player = null; playerReady = false;
+                var el = document.getElementById('player');
+                if (!el || el.tagName === 'IFRAME') {
+                  if (el) el.parentNode.removeChild(el);
+                  el = document.createElement('div');
+                  el.id = 'player';
+                  document.body.insertBefore(el, document.body.firstChild);
+                }
+                create(id, start);
               }
               function resume() { wantPlay = true; if (playerReady) player.playVideo(); }
               function pauseIt() { wantPlay = false; if (playerReady) player.pauseVideo(); }

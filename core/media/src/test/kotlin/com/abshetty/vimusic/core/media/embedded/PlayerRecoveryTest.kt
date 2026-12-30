@@ -76,4 +76,74 @@ class PlayerRecoveryTest {
 
         assertTrue("gave up after only " + total + "ms", total >= 10_000)
     }
+
+    // Error 5 is what YouTube's player raises when its stream server stops
+    // serving a track partway (errorCode ump.spsrejectfailure). A new player
+    // is a fresh attempt at the check that failed, so it is worth a retry.
+
+    @Test
+    fun `a stream that YouTube stops is rebuilt rather than abandoned`() {
+        assertEquals(PlayerErrorAction.Rebuild, playerErrorAction(code = 5, rebuildsSoFar = 0))
+    }
+
+    @Test
+    fun `rebuilding stops after a few tries`() {
+        var rebuilds = 0
+        var guard = 0
+        while (playerErrorAction(5, rebuilds) == PlayerErrorAction.Rebuild && guard++ < 100) {
+            rebuilds++
+        }
+
+        assertEquals(MAX_PLAYER_REBUILDS, rebuilds)
+        assertTrue(playerErrorAction(5, rebuilds) is PlayerErrorAction.Fail)
+    }
+
+    @Test
+    fun `a stopped stream that cannot be rescued says so plainly`() {
+        val outcome = playerErrorAction(5, MAX_PLAYER_REBUILDS) as PlayerErrorAction.Fail
+
+        assertTrue(outcome.message.contains("YouTube"))
+        assertTrue(!outcome.message.contains("embedded"))
+    }
+
+    @Test
+    fun `errors no retry can fix fail at once`() {
+        for (code in listOf(2, 100, 101, 150, 153)) {
+            assertTrue(
+                "code " + code + " was retried",
+                playerErrorAction(code, rebuildsSoFar = 0) is PlayerErrorAction.Fail,
+            )
+        }
+    }
+
+    @Test
+    fun `an unknown error still names its code`() {
+        val outcome = playerErrorAction(999, 0) as PlayerErrorAction.Fail
+
+        assertTrue(outcome.message.contains("999"))
+    }
+
+    // The WebView's own user agent, with the two markers that only a WebView
+    // carries taken out. The Chrome version is the phone's real one, so it
+    // agrees with what the WebView reports through its client hints.
+
+    @Test
+    fun `the webview user agent becomes a chrome one with the same version`() {
+        val webView = "Mozilla/5.0 (Linux; Android 15; SM-S921B Build/AP3A.240905.015; wv) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/143.0.7499.34 " +
+            "Mobile Safari/537.36"
+
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 15; SM-S921B Build/AP3A.240905.015) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.7499.34 " +
+                "Mobile Safari/537.36",
+            chromeUserAgentFrom(webView, fallback = "fallback"),
+        )
+    }
+
+    @Test
+    fun `a user agent without a chrome version falls back`() {
+        assertEquals("fallback", chromeUserAgentFrom("", fallback = "fallback"))
+        assertEquals("fallback", chromeUserAgentFrom("Dalvik/2.1.0", fallback = "fallback"))
+    }
 }

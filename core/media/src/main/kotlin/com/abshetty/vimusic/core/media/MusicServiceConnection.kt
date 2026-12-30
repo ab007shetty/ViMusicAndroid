@@ -75,25 +75,49 @@ class MusicServiceConnection @Inject constructor(
         }
     }
 
+    private var connecting = false
+
+    /**
+     * A tap on a song made before the controller exists. Connecting to the
+     * service takes a moment after launch -- seconds on a slow phone -- and a
+     * tap in that window used to be dropped without a word: the song simply
+     * never started. It is held here and played as soon as the controller
+     * arrives. Only the latest tap is kept.
+     */
+    private var pendingPlay: Pair<List<MediaItem>, Int>? = null
+
     fun connect() {
-        if (_controller.value != null) return
+        if (_controller.value != null || connecting) return
+        connecting = true
         val token = SessionToken(context, ComponentName(context, MusicService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
         future.addListener({
-            val controller = future.get()
+            connecting = false
+            val controller = runCatching { future.get() }
+                .onFailure { android.util.Log.e("ViMusicPlayback", "could not connect", it) }
+                .getOrNull() ?: return@addListener
             controller.addListener(StateListener(controller))
             _controller.value = controller
             publish(controller)
+            pendingPlay?.let { (items, startIndex) ->
+                pendingPlay = null
+                play(items, startIndex)
+            }
         }, MoreExecutors.directExecutor())
     }
 
     fun release() {
         _controller.value?.release()
         _controller.value = null
+        pendingPlay = null
     }
 
     fun play(items: List<MediaItem>, startIndex: Int) {
-        val controller = _controller.value ?: return
+        val controller = _controller.value ?: run {
+            pendingPlay = items to startIndex
+            connect()
+            return
+        }
         controller.setMediaItems(items, startIndex.coerceIn(0, maxOf(0, items.lastIndex)), 0L)
         controller.prepare()
         controller.play()

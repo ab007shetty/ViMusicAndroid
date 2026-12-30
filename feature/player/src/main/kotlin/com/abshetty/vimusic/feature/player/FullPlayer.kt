@@ -443,6 +443,25 @@ fun FullPlayer(
                     ),
             )
 
+            // Whatever the player could not do, said where it is noticed.
+            // This used to be rendered only inside the video pane, so a track
+            // that failed on the artwork pane -- the one people actually look
+            // at -- showed a still scrubber at 0:00 and said nothing at all.
+            embedded?.error?.let { message ->
+                Text(
+                    message,
+                    style = typography.xxs.semiBold,
+                    color = colorPalette.red,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colorPalette.background2)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+
             val duration = state.durationMs.coerceAtLeast(1)
             SeekBar(
                 value = scrub?.let { (it * duration).toLong() } ?: shownPositionMs,

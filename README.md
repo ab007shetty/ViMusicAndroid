@@ -10,7 +10,7 @@ on the website in about a second.
   <img alt="Platform" src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84">
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.4-7F52FF">
   <img alt="Compose" src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.0.2-blue">
+  <img alt="Version" src="https://img.shields.io/badge/version-1.0.5-blue">
 </p>
 
 ---
@@ -168,6 +168,19 @@ Two consequences follow from that and cannot be engineered around:
 
 - Streamed audio is never cached, so it has no offline mode
 - Streamed audio never enters this process, so the equalizer cannot touch it
+
+YouTube's player checks that it is a genuine client before it streams a whole song. Inside an
+Android WebView it looks for the WebView Media Integrity API and, if it finds it, asks Google
+Play to vouch for the app. Google Play cannot vouch for a sideloaded APK, so YouTube sent the
+first minute or so of a song and then stopped it (`ump.spsrejectfailure`, then player error 5),
+and the app sat at 0:00. The app now hides that API from every frame with an androidx.webkit
+document-start script, so the player runs the same check it runs in Chrome, and it presents
+the WebView's real Chrome version instead of a fixed one. If YouTube still stops a song, the
+app starts a fresh player at the same point, up to twice, before it shows an error.
+
+A page load slow enough to trip the "player script never loaded" watchdog no longer throws
+away the song: if the page arrives before the scheduled reload starts, the reload is cancelled,
+and a page that has been replaced is ignored.
 
 The Innertube client remains in the tree for search, suggestions and metadata.
 
